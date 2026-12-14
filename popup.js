@@ -23,6 +23,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const includeChapterNumberInput = document.getElementById('includeChapterNumber');
   const saveSettingsBtn = document.getElementById('saveSettingsBtn');
   const settingsStatusDiv = document.getElementById('settingsStatus');
+  const folderName = document.getElementById('folderName');
+  const chooseFolderBtn = document.getElementById('chooseFolderBtn');
 
   const tabButtons = document.querySelectorAll('.tab');
   const panels = document.querySelectorAll('.panel');
@@ -135,11 +137,15 @@ document.addEventListener('DOMContentLoaded', () => {
     downloadSelectedBtn.disabled = true;
     showProgress();
 
-    chrome.runtime.sendMessage({
-      action: 'downloadChapters',
-      chapters: selected,
-      mangaTitle,
-    }, (resp) => {
+    const message = { action: 'downloadChapters', chapters: selected, mangaTitle };
+    if (await needsFolder()) {
+      // folder.js sends this once a folder is picked
+      await chrome.storage.session.set({ pending: message });
+      chrome.tabs.create({ url: 'folder.html' });
+      return;
+    }
+
+    chrome.runtime.sendMessage(message, (resp) => {
       if (resp?.ok) {
         statusDiv.textContent = `Queued ${resp.queued} chapters.`;
       } else {
@@ -148,6 +154,19 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     });
   });
+
+  // --- Save folder ---
+  getFolder().then(dir => { if (dir) folderName.textContent = dir.name; });
+  chooseFolderBtn.addEventListener('click', async () => {
+    await chrome.storage.session.remove('pending');
+    chrome.tabs.create({ url: 'folder.html' });
+  });
+
+  async function needsFolder() {
+    if (!window.showDirectoryPicker) return false;
+    const { skipFolder } = await chrome.storage.local.get('skipFolder');
+    return !skipFolder && !(await folderReady(await getFolder()));
+  }
 
   // --- Settings ---
   saveSettingsBtn.addEventListener('click', async () => {

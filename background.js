@@ -1,4 +1,4 @@
-importScripts('lib/jszip.min.js');
+importScripts('lib/jszip.min.js', 'folder-store.js');
 
 // ============================================================
 //  MangaDex API Constants
@@ -162,6 +162,26 @@ function startDownload(url, filename, conflictAction) {
   });
 }
 
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** Into the chosen folder if there is one (no "Save As" prompt), else a normal download. */
+async function saveFile(blob, filename, overwrite) {
+  try {
+    const dir = await getFolder();
+    if (await folderReady(dir)) return await writeToFolder(dir, filename, blob, overwrite);
+  } catch (err) {
+    console.warn(`[save] Folder write failed for ${filename}, downloading instead:`, err);
+  }
+  await startDownload(await blobToDataUrl(blob), filename, overwrite ? 'overwrite' : 'uniquify');
+}
+
 // ============================================================
 //  MangaDex API Methods
 // ============================================================
@@ -300,8 +320,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
         // --- Handle PDF downloads from offscreen document ---
         case 'downloadPdf': {
-          const downloadId = await startDownload(request.url, request.filename, 'uniquify');
-          sendResponse({ ok: true, downloadId });
+          await saveFile(dataUrlToBlob(request.url), request.filename, false);
+          sendResponse({ ok: true });
           return;
         }
       }
@@ -425,14 +445,7 @@ async function downloadImageWithRetry(url, filename, retries) {
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const blob = await imageSourceToBlob(url);
-      const dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(blob);
-      });
-
-      await startDownload(dataUrl, filename, 'overwrite');
+      await saveFile(blob, filename, true);
       return; // success
 
     } catch (err) {
@@ -483,19 +496,6 @@ function getBlobExtension(blob, source) {
   return 'bin';
 }
 
-function downloadBlob(blob, filename) {
-  const reader = new FileReader();
-  reader.onload = function () {
-    startDownload(reader.result, filename, 'uniquify').catch(err => {
-      console.error(`Failed to download ${filename}:`, err.message);
-    });
-  };
-  reader.onerror = function () {
-    console.error(`Failed to prepare ${filename} for download:`, reader.error);
-  };
-  reader.readAsDataURL(blob);
-}
-
 async function createArchive(imageUrls, chapter, type) {
   try {
     const zip = new JSZip();
@@ -521,7 +521,7 @@ async function createArchive(imageUrls, chapter, type) {
     await Promise.all(Array.from({ length: concurrency }, () => processNext()));
 
     const zipBlob = await zip.generateAsync({ type: 'blob' });
-    downloadBlob(zipBlob, `${chapter.name}.${type}`);
+    await saveFile(zipBlob, `${chapter.name}.${type}`, false);
   } catch (err) {
     console.error(`[zip] Failed:`, err);
   }

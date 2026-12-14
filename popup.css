@@ -541,3 +541,16 @@ body::before {
 [hidden] {
   display: none !important;
 }
+
+/* ---------- Folder picker tab ---------- */
+.folder-page {
+  margin: 40px auto;
+}
+
+.folder-page .btn {
+  margin-top: 10px;
+}
+
+.folder-text {
+  line-height: 1.5;
+}

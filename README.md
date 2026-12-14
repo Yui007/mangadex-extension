@@ -67,6 +67,7 @@
 | **Format** | Save as images, ZIP/CBZ archive, or PDF |
 | **Concurrent Chapters** | How many chapters to download at once |
 | **Concurrent Images** | How many pages to download at once per chapter |
+| **Save folder** | Write downloads into a folder you pick once, with no "Save As" prompts (Brave needs `brave://flags/#file-system-access-api` enabled) |
 | **Data Saver** | Smaller images (57% less data) |
 | **Chapter Number** | Add "Ch.X" to image folder names (ZIP/PDF are always named `Ch.X - Title`) |
 
