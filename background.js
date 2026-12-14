@@ -15,7 +15,7 @@ const API_HEADERS = {
 //  Settings
 // ============================================================
 const DEFAULTS = {
-  downloadAs: 'images',
+  downloadAs: 'zip',
   concurrentChapters: 3,
   concurrentImages: 5,
   retryCount: 3,
@@ -101,38 +101,18 @@ setupNetRequestRules();
 //  Utility Functions
 // ============================================================
 function sanitize(text) {
-  return (text || '').toString().trim().replace(/[<>:"/\\|?*]+/g, '') || 'Chapter';
+  return (text || '').toString()
+    .replace(/[<>:"/\\|?*~\p{Cc}\p{Cf}]+/gu, '')
+    .slice(0, 150)
+    .replace(/^[.\s]+|[.\s]+$/g, '');
 }
 
-function extractChapterNumber(title) {
-  const n = (title || '').toString().trim();
-  const patterns = [
-    /^(?:chapter|ch\.?|c)\.?\s*(\d+(?:\.\d+)?)/i,
-    /(?:^|[\s(])(?:chapter|ch\.?|c)\.?\s*(\d+(?:\.\d+)?)(?=$|[\s):.-])/i,
-  ];
-  for (const p of patterns) {
-    const m = n.match(p);
-    if (m) return m[1].replace(/^0+(?=\d)/, '');
-  }
-  return null;
-}
-
-function normalizeChapterNumber(n) {
-  const m = (n || '').toString().match(/\d+(?:\.\d+)?/);
-  return m ? m[0].replace(/^0+(?=\d)/, '') : null;
-}
-
-function buildChapterFolderName(chapterTitle, chapterNumber, includeChapterNumber) {
-  const clean = sanitize(chapterTitle);
-  if (!includeChapterNumber) return clean;
-  const num = extractChapterNumber(chapterNumber || chapterTitle) || normalizeChapterNumber(chapterNumber);
-  if (!num) return clean;
-  const withoutNum = clean.replace(/^(?:Chapter|Ch\.?|C)\.?\s*\d+(?:\.\d+)?[:\-\s]*/i, '');
-  return `Ch.${num}${withoutNum ? ` - ${withoutNum}` : ''}`;
-}
-
-function sanitizeFilenamePart(text) {
-  return sanitize(text);
+/** "Ch.1 - Title"; `tag` (scanlator) only tells apart releases with the same number and title. */
+function buildChapterName({ chapter, title, tag }, includeNumber = true) {
+  const num = chapter ? `Ch.${chapter}` : '';
+  const text = sanitize((title || '').replace(/^(?:chapter|ch\.?)\s*\d+(?:\.\d+)?\b[:\-\s.]*/i, ''));
+  const base = [includeNumber && num, text].filter(Boolean).join(' - ') || num || 'Oneshot';
+  return sanitize(tag ? `${base} [${tag}]` : base);
 }
 
 // ============================================================
@@ -151,19 +131,30 @@ function parseChapterUuid(url) {
   return m ? m[1] : null;
 }
 
-/** Fetch manga details (title, cover, author, artist) */
-async function apiGetManga(mangaUuid) {
-  const url = `${API_BASE}/manga/${mangaUuid}?includes[]=artist&includes[]=author&includes[]=cover_art`;
-  const res = await fetch(url, { headers: API_HEADERS });
-  if (!res.ok) throw new Error(`API manga ${res.status}`);
-  const json = await res.json();
-  // Extract title (prefer en, fallback to first available)
-  const titles = json.data?.attributes?.title || {};
-  const title = titles.en || Object.values(titles)[0] || 'Manga';
-  return { title };
+async function apiGet(path) {
+  const res = await fetch(`${API_BASE}${path}`, { headers: API_HEADERS });
+  if (!res.ok) throw new Error(`API ${res.status}`);
+  return res.json();
 }
 
-/** Fetch chapter list via aggregate (grouped by volume) */
+function pickTitle(attributes) {
+  const titles = attributes?.title || {};
+  return titles.en || Object.values(titles)[0] || 'Manga';
+}
+
+function toChapter({ id, attributes, relationships }) {
+  return {
+    id,
+    chapter: attributes.chapter,
+    title: attributes.title || '',
+    volume: attributes.volume,
+    groups: relationships
+      .filter(r => r.type === 'scanlation_group' && r.attributes)
+      .map(r => r.attributes.name),
+  };
+}
+
+/** Fetch every release (one per scanlator) of every chapter */
 async function apiGetChapters(mangaUuid, langCode) {
   // Lang code map: gb → en, br → pt-br, etc.
   const langMap = {
@@ -171,26 +162,27 @@ async function apiGetChapters(mangaUuid, langCode) {
     fr: 'fr', id: 'id', vn: 'vi',
   };
   const lang = langMap[langCode] || 'en';
-
-  // Step 1: aggregate gives chapter IDs grouped by volume
-  const aggUrl = `${API_BASE}/manga/${mangaUuid}/aggregate?translatedLanguage[]=${lang}`;
-  const aggRes = await fetch(aggUrl, { headers: API_HEADERS });
-  if (!aggRes.ok) throw new Error(`API aggregate ${aggRes.status}`);
-  const agg = await aggRes.json();
-
+  const limit = 500;
   const chapters = [];
-  for (const vol of Object.values(agg.volumes || {})) {
-    for (const [chNum, ch] of Object.entries(vol.chapters || {})) {
-      chapters.push({
-        id: ch.id,
-        chapter: chNum,
-        title: ch.chapter || `Chapter ${chNum}`,
-        volume: vol.volume,
-      });
-    }
+
+  for (let offset = 0, total = 1; offset < total; offset += limit) {
+    const params = new URLSearchParams({
+      limit, offset,
+      'translatedLanguage[]': lang,
+      'includes[]': 'scanlation_group',
+      'order[volume]': 'asc',
+      'order[chapter]': 'asc',
+      includeExternalUrl: 0,
+      includeEmptyPages: 0,
+      includeFuturePublishAt: 0,
+    });
+    for (const r of ['safe', 'suggestive', 'erotica', 'pornographic']) params.append('contentRating[]', r);
+    const json = await apiGet(`/manga/${mangaUuid}/feed?${params}`);
+    total = json.total;
+    chapters.push(...json.data.map(toChapter));
   }
   // Sort ascending by chapter number
-  chapters.sort((a, b) => parseFloat(a.chapter) - parseFloat(b.chapter));
+  chapters.sort((a, b) => (parseFloat(a.chapter) || 0) - (parseFloat(b.chapter) || 0));
   return chapters;
 }
 
@@ -219,20 +211,22 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         case 'fetchChapterList': {
           const mangaUuid = parseMangaUuid(request.url);
           if (!mangaUuid) throw new Error('Could not extract manga UUID from URL');
-          const chapters = await apiGetChapters(mangaUuid, request.language || 'gb');
-          sendResponse({ ok: true, chapters, mangaTitle: request.mangaTitle });
+          const [chapters, manga] = await Promise.all([
+            apiGetChapters(mangaUuid, request.language || 'gb'),
+            apiGet(`/manga/${mangaUuid}`),
+          ]);
+          sendResponse({ ok: true, chapters, mangaTitle: pickTitle(manga.data.attributes) });
           return;
         }
 
         // --- Popup triggers batch download of selected chapters ---
         case 'downloadChapters': {
           await loadSettings();
-          // chapters: [{ id, chapter, title, mangaTitle }]
+          // chapters: [{ id, chapter, title, tag }]
           chapterQueue.unshift(...request.chapters.map(ch => ({
             ...ch,
-            url: `https://mangadex.org/chapter/${ch.id}`,
-            name: ch.title,
-            mangaTitle: ch.mangaTitle || request.mangaTitle,
+            name: buildChapterName(ch),
+            mangaTitle: request.mangaTitle,
           })));
           processChapterQueue();
           sendResponse({ ok: true, queued: request.chapters.length });
@@ -244,16 +238,16 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
           await loadSettings();
           const chapterId = parseChapterUuid(request.url);
           if (!chapterId) throw new Error('Could not extract chapter UUID from URL');
+          const { data } = await apiGet(`/chapter/${chapterId}?includes[]=manga`);
+          const info = toChapter(data);
           const chapter = {
-            id: chapterId,
-            url: request.url,
-            name: request.chapterTitle || `Chapter ${chapterId}`,
-            mangaTitle: request.mangaTitle || 'Manga',
-            chapterNumber: request.chapterNumber || null,
+            ...info,
+            name: buildChapterName(info),
+            mangaTitle: pickTitle(data.relationships.find(r => r.type === 'manga')?.attributes),
           };
           chapterQueue.unshift(chapter);
           processChapterQueue();
-          sendResponse({ ok: true });
+          sendResponse({ ok: true, name: chapter.name });
           return;
         }
 
@@ -262,7 +256,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
           chrome.downloads.download({
             url: request.url,
             filename: request.filename,
-            conflictAction: 'overwrite'
+            conflictAction: 'uniquify'
           }, (downloadId) => {
             if (chrome.runtime.lastError) {
               console.error('[bg] PDF download error:', chrome.runtime.lastError.message);
@@ -310,7 +304,7 @@ async function processChapter(chapter) {
   try {
     broadcastProgress({
       type: 'chapterStart',
-      chapterTitle: chapter.name || chapter.chapter,
+      chapterTitle: chapter.name,
       mangaTitle: chapter.mangaTitle,
       index: activeChapterWorkers,
     });
@@ -319,7 +313,6 @@ async function processChapter(chapter) {
     const imageUrls = await apiGetChapterImages(chapter.id);
     if (imageUrls.length === 0) {
       console.warn(`[chapter] No images for ${chapter.id}`);
-      finishChapter(chapter);
       return;
     }
 
@@ -329,16 +322,12 @@ async function processChapter(chapter) {
       totalImages: imageUrls.length,
     });
 
-    // Normalize chapter number for folder naming
-    const chNum = chapter.chapterNumber || extractChapterNumber(chapter.name) || normalizeChapterNumber(chapter.chapter);
-    const chapterWithNum = { ...chapter, chapterNumber: chNum };
-
     if (settings.downloadAs === 'images') {
-      await downloadChapterImages(imageUrls, chapter, chNum);
+      await downloadChapterImages(imageUrls, chapter);
     } else if (settings.downloadAs === 'zip') {
-      await createArchive(imageUrls, chapter.mangaTitle, chapterWithNum, 'zip');
+      await createArchive(imageUrls, chapter, 'zip');
     } else if (settings.downloadAs === 'pdf') {
-      await createPdfOffscreen(imageUrls, chapter.mangaTitle, chapterWithNum);
+      await createPdfOffscreen(imageUrls, chapter);
     }
 
     broadcastProgress({
@@ -360,8 +349,8 @@ function finishChapter(chapter) {
 // ============================================================
 //  Image Download (Individual Mode)
 // ============================================================
-async function downloadChapterImages(imageUrls, chapter, chapterNumber) {
-  const folderName = `${sanitize(chapter.mangaTitle)}/${buildChapterFolderName(chapter.name, chapterNumber, settings.includeChapterNumber)}`;
+async function downloadChapterImages(imageUrls, chapter) {
+  const folderName = `${sanitize(chapter.mangaTitle) || 'Manga'}/${buildChapterName(chapter, settings.includeChapterNumber)}`;
   const total = imageUrls.length;
   let completedCount = 0;
   let idx = 0;
@@ -483,7 +472,7 @@ function downloadBlob(blob, filename) {
     chrome.downloads.download({
       url: reader.result,
       filename,
-      conflictAction: 'overwrite',
+      conflictAction: 'uniquify',
     }, (downloadId) => {
       if (chrome.runtime.lastError) {
         console.error(`Failed to download ${filename}:`, chrome.runtime.lastError.message);
@@ -496,11 +485,10 @@ function downloadBlob(blob, filename) {
   reader.readAsDataURL(blob);
 }
 
-async function createArchive(imageUrls, mangaTitle, chapter, type) {
+async function createArchive(imageUrls, chapter, type) {
   try {
     const zip = new JSZip();
-    const folderName = buildChapterFolderName(chapter.name, chapter.chapterNumber, settings.includeChapterNumber);
-    const folder = zip.folder(folderName);
+    const folder = zip.folder(chapter.name);
     const sources = imageUrls.filter(s => typeof s === 'string' && s.trim());
 
     const concurrency = settings.concurrentImages || 5;
@@ -522,8 +510,7 @@ async function createArchive(imageUrls, mangaTitle, chapter, type) {
     await Promise.all(Array.from({ length: concurrency }, () => processNext()));
 
     const zipBlob = await zip.generateAsync({ type: 'blob' });
-    const filename = `${sanitize(mangaTitle)} - ${folderName}.${type}`;
-    downloadBlob(zipBlob, filename);
+    downloadBlob(zipBlob, `${chapter.name}.${type}`);
   } catch (err) {
     console.error(`[zip] Failed:`, err);
   }
@@ -534,11 +521,9 @@ async function createArchive(imageUrls, mangaTitle, chapter, type) {
 // ============================================================
 let creating;
 
-async function createPdfOffscreen(imageUrls, mangaTitle, chapter) {
+async function createPdfOffscreen(imageUrls, chapter) {
   const sources = imageUrls.filter(s => typeof s === 'string' && s.trim());
   if (sources.length === 0) return;
-
-  const folderName = buildChapterFolderName(chapter.name, chapter.chapterNumber, settings.includeChapterNumber);
 
   if (!chrome.offscreen?.createDocument || !chrome.offscreen?.hasDocument) {
     console.error('[pdf] Offscreen API not available');
@@ -550,9 +535,7 @@ async function createPdfOffscreen(imageUrls, mangaTitle, chapter) {
       chrome.runtime.sendMessage({
         action: 'createPdfOffscreen',
         imageUrls: sources,
-        mangaTitle,
         chapter,
-        chapterFolderName: folderName,
       });
       return;
     }
@@ -572,9 +555,7 @@ async function createPdfOffscreen(imageUrls, mangaTitle, chapter) {
     chrome.runtime.sendMessage({
       action: 'createPdfOffscreen',
       imageUrls: sources,
-      mangaTitle,
       chapter,
-      chapterFolderName: folderName,
     });
   } catch (err) {
     console.error('[pdf] Failed:', err);

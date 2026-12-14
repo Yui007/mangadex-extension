@@ -2,6 +2,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const downloadChapterBtn = document.getElementById('downloadChapterBtn');
   const mangaView = document.getElementById('mangaView');
   const languageSelect = document.getElementById('languageSelect');
+  const scanlatorSelect = document.getElementById('scanlatorSelect');
   const chapterListDiv = document.getElementById('chapterList');
   const downloadSelectedBtn = document.getElementById('downloadSelectedBtn');
   const statusDiv = document.getElementById('status');
@@ -30,6 +31,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let mangaTitle = 'Manga';
   let mangaUuid = null;
   let lastCheckedCheckbox = null;
+  let allChapters = [];
 
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     currentTab = tabs[0];
@@ -68,48 +70,16 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    chrome.scripting.executeScript({
-      target: { tabId: currentTab.id },
-      func: () => {
-        const el = document.querySelector('a.reader--header-manga');
-        const titleEl = document.querySelector('#chaptertitle_undefined span.chapter-link')
-          || document.querySelector('div.reader--header-title');
-        const numEl = document.querySelector('.chapter-header.two-line span.font-bold');
-        const extractCh = (t) => {
-          const n = (t || '').toString().trim();
-          const p = [/^(?:chapter|ch\.?|c)\.?\s*(\d+(?:\.\d+)?)/i,
-                     /(?:^|[\s(])(?:chapter|ch\.?|c)\.?\s*(\d+(?:\.\d+)?)(?=$|[\s):.-])/i];
-          for (const rx of p) { const m = n.match(rx); if (m) return m[1].replace(/^0+(?=\d)/,''); }
-          return null;
-        };
-        return {
-          mangaTitle: (el ? el.textContent.trim() : 'Manga').replace(/[<>:"/\\|?*]+/g, ''),
-          chapterTitle: titleEl ? titleEl.textContent.trim() : 'Chapter',
-          chapterNumber: extractCh(titleEl ? titleEl.textContent.trim() : '')
-            || (numEl ? extractCh(numEl.textContent.trim()) : null)
-            || extractCh(document.title),
-        };
+    chrome.runtime.sendMessage({
+      action: 'downloadSingleChapter',
+      url: currentTab.url,
+    }, (resp) => {
+      if (resp?.ok) {
+        statusDiv.textContent = `Queued: ${resp.name}`;
+        showProgress();
+      } else {
+        statusDiv.textContent = `Error: ${resp?.error || 'Unknown'}`;
       }
-    }, (results) => {
-      if (!results || !results[0]) {
-        statusDiv.textContent = 'Error: Could not extract page info.';
-        return;
-      }
-      const { mangaTitle: mt, chapterTitle, chapterNumber } = results[0].result;
-      chrome.runtime.sendMessage({
-        action: 'downloadSingleChapter',
-        url: currentTab.url,
-        mangaTitle: mt,
-        chapterTitle,
-        chapterNumber,
-      }, (resp) => {
-        if (resp?.ok) {
-          statusDiv.textContent = `Queued: ${chapterTitle}`;
-          showProgress();
-        } else {
-          statusDiv.textContent = `Error: ${resp?.error || 'Unknown'}`;
-        }
-      });
     });
   });
 
@@ -117,6 +87,9 @@ document.addEventListener('DOMContentLoaded', () => {
   languageSelect.addEventListener('change', () => {
     requestChaptersFromApi(languageSelect.value);
   });
+
+  // --- Scanlator Select ---
+  scanlatorSelect.addEventListener('change', () => renderChapterList());
 
   // --- Select All ---
   selectAllCheckbox.addEventListener('change', () => {
@@ -144,11 +117,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // --- Download Selected ---
   downloadSelectedBtn.addEventListener('click', async () => {
-    const selected = Array.from(chapterListDiv.querySelectorAll('input:checked')).map(cb => ({
-      id: cb.dataset.chapterId,
-      chapter: cb.dataset.chapter,
-      title: cb.dataset.title,
-      mangaTitle: cb.dataset.mangaTitle || mangaTitle,
+    // Releases sharing a number and title get the scanlator added to the file name
+    const nameKey = ch => `${ch.chapter}|${ch.title.toLowerCase()}`;
+    const counts = {};
+    allChapters.forEach(ch => { counts[nameKey(ch)] = (counts[nameKey(ch)] || 0) + 1; });
+    const ids = new Set(Array.from(chapterListDiv.querySelectorAll('input:checked'), cb => cb.dataset.chapterId));
+    const selected = allChapters.filter(ch => ids.has(ch.id)).map(ch => ({
+      id: ch.id,
+      chapter: ch.chapter,
+      title: ch.title,
+      tag: counts[nameKey(ch)] > 1 ? groupsOf(ch).join(' & ') : '',
     }));
 
     if (selected.length === 0) return;
@@ -198,14 +176,24 @@ document.addEventListener('DOMContentLoaded', () => {
   // ============================================================
   //  API-based chapter listing
   // ============================================================
-  function requestChaptersFromApi(lang) {
-    statusDiv.textContent = 'Loading chapters...';
+  function resetChapterList() {
     chapterListDiv.innerHTML = '';
     downloadSelectedBtn.disabled = true;
     selectAllCheckbox.checked = false;
     updateIndeterminate(selectAllCheckbox, false);
     selectionCounter.textContent = '0 selected';
     lastCheckedCheckbox = null;
+  }
+
+  function groupsOf(ch) {
+    return ch.groups.length ? ch.groups : ['No Group'];
+  }
+
+  function requestChaptersFromApi(lang) {
+    statusDiv.textContent = 'Loading chapters...';
+    resetChapterList();
+    allChapters = [];
+    scanlatorSelect.replaceChildren(new Option('All scanlators', ''));
 
     if (!mangaUuid) {
       statusDiv.textContent = 'Error: No manga UUID found.';
@@ -223,11 +211,24 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
       mangaTitle = response.mangaTitle || mangaTitle;
-      populateChapterList(response.chapters);
+      allChapters = response.chapters;
+      populateScanlators();
+      renderChapterList();
     });
   }
 
-  function populateChapterList(chapters) {
+  function populateScanlators() {
+    const counts = new Map();
+    allChapters.forEach(ch => groupsOf(ch).forEach(g => counts.set(g, (counts.get(g) || 0) + 1)));
+    [...counts].sort((a, b) => a[0].localeCompare(b[0])).forEach(([name, n]) => {
+      scanlatorSelect.add(new Option(`${name} (${n})`, name));
+    });
+  }
+
+  function renderChapterList() {
+    const group = scanlatorSelect.value;
+    const chapters = group ? allChapters.filter(ch => groupsOf(ch).includes(group)) : allChapters;
+    resetChapterList();
     if (chapters.length === 0) {
       statusDiv.textContent = 'No chapters found for this language.';
       selectionCounter.textContent = '0 selected';
@@ -235,25 +236,23 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     chapters.forEach(ch => {
-      const item = document.createElement('div');
+      // A <label> row: a click anywhere in it toggles its checkbox
+      const item = document.createElement('label');
       item.className = 'chapter-item';
 
       const checkbox = document.createElement('input');
       checkbox.type = 'checkbox';
-      checkbox.id = `ch-${ch.id}`;
       checkbox.dataset.chapterId = ch.id;
-      checkbox.dataset.chapter = ch.chapter;
-      checkbox.dataset.title = ch.title;
-      checkbox.dataset.mangaTitle = mangaTitle;
 
       const chkCustom = document.createElement('span');
       chkCustom.className = 'chk-custom';
 
-      const label = document.createElement('label');
+      const label = document.createElement('span');
       label.className = 'ch-label';
-      label.setAttribute('for', `ch-${ch.id}`);
       const volStr = ch.volume && ch.volume !== 'none' ? `[Vol.${ch.volume}] ` : '';
-      label.textContent = `${volStr}Ch. ${ch.chapter}${ch.title ? ` - ${ch.title}` : ''}`;
+      const num = ch.chapter ? `Ch. ${ch.chapter}` : 'Oneshot';
+      label.textContent = `${volStr}${num}${ch.title ? ` - ${ch.title}` : ''} · ${groupsOf(ch).join(' & ')}`;
+      label.title = label.textContent;
 
       item.appendChild(checkbox);
       item.appendChild(chkCustom);

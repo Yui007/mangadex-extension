@@ -33,6 +33,7 @@
 | 📚 | **Batch download** — queue entire series at once | 🚀 |
 | 📦 | **Multiple formats** — images, ZIP/CBZ, or PDF | 🎨 |
 | ⚡ | **Data-saver mode** — 57% smaller files | ⚙️ |
+| 👥 | **Scanlator picker** — choose which group's release to download | 📚 |
 | 🌐 | **Multi-language** — EN, PT-BR, RU, ES, FR, ID, VN | 🖱️ |
 | 🎯 | **Shift+click select** — quickly pick chapter ranges | 🔄 |
 | 📊 | **Live progress** — see downloads in real-time | 🎨 |
@@ -54,7 +55,7 @@
 
 1. **Go to any manga** on [MangaDex](https://mangadex.org) — title page or reader
 2. **Click the extension icon** in your toolbar
-3. **Pick a language** and check the chapters you want
+3. **Pick a language** (and a scanlator, if you like) and check the chapters you want
 4. **Hit "Download Selected"** and watch it go
 
 > 💡 On a chapter reader page? The extension shows a "Download Current Chapter" button — one click and you're done.
@@ -67,7 +68,7 @@
 | **Concurrent Chapters** | How many chapters to download at once |
 | **Concurrent Images** | How many pages to download at once per chapter |
 | **Data Saver** | Smaller images (57% less data) |
-| **Chapter Number** | Add "Ch.X" to folder names |
+| **Chapter Number** | Add "Ch.X" to image folder names (ZIP/PDF are always named `Ch.X - Title`) |
 
 ## 📁 Project Structure
 

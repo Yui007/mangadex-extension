@@ -195,6 +195,7 @@ body::before {
 /* ---------- Select ---------- */
 .sel {
   flex: 1;
+  min-width: 0;
   padding: 8px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -321,6 +322,7 @@ body::before {
   border-bottom: 1px solid var(--border);
   transition: background 0.15s;
   cursor: pointer;
+  user-select: none;
 }
 
 .chapter-item:last-child {
@@ -370,8 +372,6 @@ body::before {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  cursor: pointer;
-  user-select: none;
 }
 
 /* ---------- Progress ---------- */
@@ -534,5 +534,10 @@ body::before {
 
 /* ---------- Muted States ---------- */
 .hidden {
+  display: none !important;
+}
+
+/* .btn sets display:flex, which would otherwise override the hidden attribute */
+[hidden] {
   display: none !important;
 }

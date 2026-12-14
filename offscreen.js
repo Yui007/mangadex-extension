@@ -3,7 +3,7 @@ chrome.runtime.onMessage.addListener((request) => {
     return;
   }
 
-  const { imageUrls, mangaTitle, chapter, chapterFolderName } = request;
+  const { imageUrls, chapter } = request;
   const sources = Array.isArray(imageUrls) ? imageUrls.filter(source => typeof source === 'string' && source.trim()) : [];
 
   if (sources.length === 0) {
@@ -46,7 +46,7 @@ chrome.runtime.onMessage.addListener((request) => {
     }
 
     const pdfBlob = pdf.output('blob');
-    const pdfFilename = `${sanitizeFilenamePart(mangaTitle)} - ${sanitizeFilenamePart(chapterFolderName || chapter.name)}.pdf`;
+    const pdfFilename = `${chapter.name}.pdf`; // already sanitized by background.js
 
     const reader = new FileReader();
     reader.onload = function () {
@@ -115,8 +115,4 @@ function imageToJpegDataUrl(source) {
 function getImageMime(source) {
   const match = source.match(/^data:([^;,]+)/i);
   return match ? match[1].toLowerCase() : '';
-}
-
-function sanitizeFilenamePart(text) {
-  return (text || '').toString().trim().replace(/[<>:"/\\|?*]+/g, '') || 'Chapter';
 }
