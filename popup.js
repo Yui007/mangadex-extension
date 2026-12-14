@@ -163,7 +163,6 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   async function needsFolder() {
-    if (!window.showDirectoryPicker) return false;
     const { skipFolder } = await chrome.storage.local.get('skipFolder');
     return !skipFolder && !(await folderReady(await getFolder()));
   }

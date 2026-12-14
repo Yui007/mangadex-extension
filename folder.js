@@ -12,7 +12,7 @@ async function finish(text) {
     chrome.runtime.sendMessage(pending);
     text += ` Downloading ${pending.chapters.length} chapter(s).`;
   }
-  message.textContent = `${text} You can close this tab.`;
+  message.textContent = pending ? `${text} Keep this tab open until they finish.` : `${text} You can close this tab.`;
   allowBtn.hidden = chooseBtn.hidden = skipBtn.hidden = true;
 }
 
@@ -47,4 +47,8 @@ skipBtn.addEventListener('click', async () => {
   await clearFolder();
   await chrome.storage.local.set({ skipFolder: true });
   await finish('Using normal browser downloads.');
+});
+
+chrome.runtime.onMessage.addListener(({ action, type }) => {
+  if (action === 'downloadProgress' && type === 'allDone') message.textContent = 'All downloads finished. You can close this tab.';
 });

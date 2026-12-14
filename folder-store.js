@@ -17,6 +17,14 @@ const getFolder = () => folderDb('readonly', store => store.get('dir'));
 const setFolder = dir => folderDb('readwrite', store => store.put(dir, 'dir'));
 const clearFolder = () => folderDb('readwrite', store => store.delete('dir'));
 
+// Messages between extension pages can't carry a Blob, so it is handed over through the same store
+const putBlob = (key, blob) => folderDb('readwrite', store => store.put(blob, key));
+async function takeBlob(key) {
+  const blob = await folderDb('readonly', store => store.get(key));
+  await folderDb('readwrite', store => store.delete(key));
+  return blob;
+}
+
 async function folderReady(dir) {
   return !!dir && (await dir.queryPermission({ mode: 'readwrite' })) === 'granted';
 }

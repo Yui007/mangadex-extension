@@ -1,4 +1,10 @@
-chrome.runtime.onMessage.addListener((request) => {
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (request.action === 'blobUrl') {
+    takeBlob(request.key).then(blob => sendResponse(URL.createObjectURL(blob)));
+    return true;
+  }
+  if (request.action === 'revokeBlobUrl') URL.revokeObjectURL(request.url);
+
   if (request.action !== 'createPdfOffscreen') {
     return;
   }
@@ -45,25 +51,15 @@ chrome.runtime.onMessage.addListener((request) => {
       return;
     }
 
-    const pdfBlob = pdf.output('blob');
-    const pdfFilename = `${chapter.name}.pdf`; // already sanitized by background.js
-
-    const reader = new FileReader();
-    reader.onload = function () {
-      // Send the data URL back to the service worker to handle the download
-      chrome.runtime.sendMessage({
-        action: 'downloadPdf',
-        url: reader.result,
-        filename: pdfFilename
-      });
-    };
-    reader.onerror = function () {
-      console.error('Failed to prepare PDF for download:', reader.error);
-    };
-    reader.readAsDataURL(pdfBlob);
+    const key = crypto.randomUUID();
+    await putBlob(key, pdf.output('blob'));
+    const filename = `${chapter.name}.pdf`; // already sanitized by background.js
+    // Send it back to the service worker to handle the download
+    await chrome.runtime.sendMessage({ action: 'downloadPdf', key, filename });
   })().catch(error => {
     console.error('Failed to create PDF:', error);
-  });
+  }).finally(() => sendResponse(true));
+  return true;
 });
 
 function imageToJpegDataUrl(source) {
