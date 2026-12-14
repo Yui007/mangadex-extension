@@ -5,7 +5,6 @@
   "description": "Downloads chapters from MangaDex via the official API.",
   "permissions": [
     "activeTab",
-    "scripting",
     "downloads",
     "storage",
     "offscreen",

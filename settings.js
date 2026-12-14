@@ -1,5 +1,5 @@
 const DEFAULTS = {
-  downloadAs: 'images',
+  downloadAs: 'zip',
   concurrentChapters: 3,
   concurrentImages: 5,
   retryCount: 3,
