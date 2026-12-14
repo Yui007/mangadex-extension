@@ -116,6 +116,53 @@ function buildChapterName({ chapter, title, tag }, includeNumber = true) {
 }
 
 // ============================================================
+//  Downloads
+// ============================================================
+// If another extension watches download names (IDM does), Chrome drops the
+// `filename` given to download() and saves "download.zip". Suggesting it again
+// from our own listener fixes that. The listener stays until our downloads have
+// finished (removing it sooner discards the suggestions), then goes, so we don't
+// do the same to anyone else's downloads.
+const pendingNames = new Map(); // url -> [{ filename, conflictAction }]
+let activeDownloads = 0;
+
+function suggestName(item, suggest) {
+  const wanted = item.byExtensionId === chrome.runtime.id && pendingNames.get(item.url)?.shift();
+  if (wanted) suggest(wanted);
+  else suggest();
+}
+
+/** chrome.downloads.download that keeps the file name; resolves once saved. */
+function startDownload(url, filename, conflictAction) {
+  if (activeDownloads++ === 0) chrome.downloads.onDeterminingFilename.addListener(suggestName);
+  if (!pendingNames.has(url)) pendingNames.set(url, []);
+  pendingNames.get(url).push({ filename, conflictAction });
+
+  return new Promise((resolve, reject) => {
+    let id;
+    const done = (error) => {
+      chrome.downloads.onChanged.removeListener(onChanged);
+      if (--activeDownloads === 0) {
+        chrome.downloads.onDeterminingFilename.removeListener(suggestName);
+        pendingNames.clear();
+      }
+      if (error) reject(error);
+      else resolve(id);
+    };
+    const onChanged = (delta) => {
+      if (delta.id !== id) return;
+      if (delta.state?.current === 'complete') done();
+      else if (delta.state?.current === 'interrupted') done(new Error(`Interrupted: ${delta.error?.current}`));
+    };
+    chrome.downloads.onChanged.addListener(onChanged);
+    chrome.downloads.download({ url, filename, conflictAction }, (downloadId) => {
+      if (chrome.runtime.lastError) done(new Error(chrome.runtime.lastError.message));
+      else id = downloadId;
+    });
+  });
+}
+
+// ============================================================
 //  MangaDex API Methods
 // ============================================================
 
@@ -253,18 +300,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
         // --- Handle PDF downloads from offscreen document ---
         case 'downloadPdf': {
-          chrome.downloads.download({
-            url: request.url,
-            filename: request.filename,
-            conflictAction: 'uniquify'
-          }, (downloadId) => {
-            if (chrome.runtime.lastError) {
-              console.error('[bg] PDF download error:', chrome.runtime.lastError.message);
-              sendResponse({ ok: false, error: chrome.runtime.lastError.message });
-            } else {
-              sendResponse({ ok: true, downloadId });
-            }
-          });
+          const downloadId = await startDownload(request.url, request.filename, 'uniquify');
+          sendResponse({ ok: true, downloadId });
           return;
         }
       }
@@ -395,27 +432,7 @@ async function downloadImageWithRetry(url, filename, retries) {
         reader.readAsDataURL(blob);
       });
 
-      await new Promise((resolve, reject) => {
-        chrome.downloads.download({
-          url: dataUrl,
-          filename,
-          conflictAction: 'overwrite',
-        }, (downloadId) => {
-          if (chrome.runtime.lastError) return reject(chrome.runtime.lastError);
-          const listener = (delta) => {
-            if (delta.id === downloadId && delta.state) {
-              if (delta.state.current === 'complete') {
-                chrome.downloads.onChanged.removeListener(listener);
-                resolve();
-              } else if (delta.state.current === 'interrupted') {
-                chrome.downloads.onChanged.removeListener(listener);
-                reject(new Error(`Interrupted: ${delta.error?.current}`));
-              }
-            }
-          };
-          chrome.downloads.onChanged.addListener(listener);
-        });
-      });
+      await startDownload(dataUrl, filename, 'overwrite');
       return; // success
 
     } catch (err) {
@@ -469,14 +486,8 @@ function getBlobExtension(blob, source) {
 function downloadBlob(blob, filename) {
   const reader = new FileReader();
   reader.onload = function () {
-    chrome.downloads.download({
-      url: reader.result,
-      filename,
-      conflictAction: 'uniquify',
-    }, (downloadId) => {
-      if (chrome.runtime.lastError) {
-        console.error(`Failed to download ${filename}:`, chrome.runtime.lastError.message);
-      }
+    startDownload(reader.result, filename, 'uniquify').catch(err => {
+      console.error(`Failed to download ${filename}:`, err.message);
     });
   };
   reader.onerror = function () {
