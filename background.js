@@ -1,4 +1,4 @@
-importScripts('lib/jszip.min.js');
+importScripts('lib/jszip.min.js', 'folder-store.js');
 
 // ============================================================
 //  MangaDex API Constants
@@ -162,6 +162,46 @@ function startDownload(url, filename, conflictAction) {
   });
 }
 
+let creatingOffscreen;
+
+/** The offscreen page makes blob URLs and PDFs, which a service worker can't. */
+function ensureOffscreen() {
+  creatingOffscreen ||= (async () => {
+    if (await chrome.offscreen.hasDocument()) return;
+    await chrome.offscreen.createDocument({
+      url: 'offscreen.html',
+      reasons: ['BLOBS'],
+      justification: 'Create download URLs and PDFs.',
+    });
+  })().finally(() => { creatingOffscreen = null; });
+  return creatingOffscreen;
+}
+
+// A blob URL is a short string. A data URL holds the whole file, and Chrome copies it
+// around for every download, including to other extensions: slow and memory hungry.
+async function createBlobUrl(blob) {
+  await ensureOffscreen();
+  const key = crypto.randomUUID();
+  await putBlob(key, blob);
+  return chrome.runtime.sendMessage({ action: 'blobUrl', key });
+}
+
+/** Into the chosen folder if there is one (no "Save As" prompt), else a normal download. */
+async function saveFile(blob, filename, overwrite) {
+  try {
+    const dir = await getFolder();
+    if (await folderReady(dir)) return await writeToFolder(dir, filename, blob, overwrite);
+  } catch (err) {
+    console.warn(`[save] Folder write failed for ${filename}, downloading instead:`, err);
+  }
+  const url = await createBlobUrl(blob);
+  try {
+    await startDownload(url, filename, overwrite ? 'overwrite' : 'uniquify');
+  } finally {
+    chrome.runtime.sendMessage({ action: 'revokeBlobUrl', url }).catch(() => {});
+  }
+}
+
 // ============================================================
 //  MangaDex API Methods
 // ============================================================
@@ -300,8 +340,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
         // --- Handle PDF downloads from offscreen document ---
         case 'downloadPdf': {
-          const downloadId = await startDownload(request.url, request.filename, 'uniquify');
-          sendResponse({ ok: true, downloadId });
+          await saveFile(await takeBlob(request.key), request.filename, false);
+          sendResponse({ ok: true });
           return;
         }
       }
@@ -425,14 +465,7 @@ async function downloadImageWithRetry(url, filename, retries) {
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const blob = await imageSourceToBlob(url);
-      const dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(blob);
-      });
-
-      await startDownload(dataUrl, filename, 'overwrite');
+      await saveFile(blob, filename, true);
       return; // success
 
     } catch (err) {
@@ -483,19 +516,6 @@ function getBlobExtension(blob, source) {
   return 'bin';
 }
 
-function downloadBlob(blob, filename) {
-  const reader = new FileReader();
-  reader.onload = function () {
-    startDownload(reader.result, filename, 'uniquify').catch(err => {
-      console.error(`Failed to download ${filename}:`, err.message);
-    });
-  };
-  reader.onerror = function () {
-    console.error(`Failed to prepare ${filename} for download:`, reader.error);
-  };
-  reader.readAsDataURL(blob);
-}
-
 async function createArchive(imageUrls, chapter, type) {
   try {
     const zip = new JSZip();
@@ -521,7 +541,7 @@ async function createArchive(imageUrls, chapter, type) {
     await Promise.all(Array.from({ length: concurrency }, () => processNext()));
 
     const zipBlob = await zip.generateAsync({ type: 'blob' });
-    downloadBlob(zipBlob, `${chapter.name}.${type}`);
+    await saveFile(zipBlob, `${chapter.name}.${type}`, false);
   } catch (err) {
     console.error(`[zip] Failed:`, err);
   }
@@ -530,44 +550,14 @@ async function createArchive(imageUrls, chapter, type) {
 // ============================================================
 //  PDF (Offscreen Document)
 // ============================================================
-let creating;
-
 async function createPdfOffscreen(imageUrls, chapter) {
   const sources = imageUrls.filter(s => typeof s === 'string' && s.trim());
   if (sources.length === 0) return;
 
-  if (!chrome.offscreen?.createDocument || !chrome.offscreen?.hasDocument) {
-    console.error('[pdf] Offscreen API not available');
-    return;
-  }
-
   try {
-    if (await chrome.offscreen.hasDocument()) {
-      chrome.runtime.sendMessage({
-        action: 'createPdfOffscreen',
-        imageUrls: sources,
-        chapter,
-      });
-      return;
-    }
-
-    if (creating) {
-      await creating;
-    } else {
-      creating = chrome.offscreen.createDocument({
-        url: 'offscreen.html',
-        reasons: ['BLOBS'],
-        justification: 'Convert images to PDF.',
-      }).catch(err => { creating = null; throw err; });
-      await creating;
-      creating = null;
-    }
-
-    chrome.runtime.sendMessage({
-      action: 'createPdfOffscreen',
-      imageUrls: sources,
-      chapter,
-    });
+    await ensureOffscreen();
+    // Answered once the PDF is saved, so "Concurrent Chapters" limits PDFs too
+    await chrome.runtime.sendMessage({ action: 'createPdfOffscreen', imageUrls: sources, chapter });
   } catch (err) {
     console.error('[pdf] Failed:', err);
   }
